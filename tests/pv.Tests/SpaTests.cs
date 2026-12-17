@@ -231,4 +231,132 @@ public class SpaTests
         Assert.Throws<ArgumentException>(() => Spa.CalculateDeltaT([2000], [1, 2]));
         Assert.Empty(Spa.CalculateDeltaT([], []));
     }
+
+    private static double[] EventValues(JsonElement array) => array.EnumerateArray()
+        .Select(value => value.ValueKind == JsonValueKind.Null ? double.NaN : value.GetDouble()).ToArray();
+
+    private static double Unix(string value) => DateTimeOffset.Parse(value).ToUnixTimeSeconds();
+
+    private static void EventsClose(double[] expected, double[] actual, double tolerance)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            if (double.IsNaN(expected[i]))
+                Assert.True(double.IsNaN(actual[i]), $"Expected NaN at {i}");
+            else
+                Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, tolerance);
+        }
+    }
+
+    [Fact]
+    public void TransitSunriseSunsetMatchesPvlibFixtures()
+    {
+        var fixture = FixtureLoader.Load<JsonElement, JsonElement>("spa_transit_esd.json");
+        Assert.Equal("0.16.1", fixture.PvlibVersion);
+        foreach (var testCase in fixture.Cases.Where(c => c.Name != "mixed_dates"))
+        {
+            var input = testCase.Inputs;
+            var dates = EventValues(input.GetProperty("dates"));
+            var deltaT = EventValues(input.GetProperty("deltaT"));
+            var lat = input.GetProperty("lat").GetDouble();
+            var lon = input.GetProperty("lon").GetDouble();
+            var actual = Spa.TransitSunriseSunset(dates, lat, lon, deltaT);
+            EventsClose(EventValues(testCase.Expected.GetProperty("transit")), actual.Transit, 1);
+            EventsClose(EventValues(testCase.Expected.GetProperty("sunrise")), actual.Sunrise, 1);
+            EventsClose(EventValues(testCase.Expected.GetProperty("sunset")), actual.Sunset, 1);
+
+            for (var i = 0; i < dates.Length; i++)
+            {
+                var scalar = Spa.TransitSunriseSunset([dates[i]], lat, lon, deltaT[i]);
+                EventsClose([actual.Transit[i]], scalar.Transit, 0);
+                EventsClose([actual.Sunrise[i]], scalar.Sunrise, 0);
+                EventsClose([actual.Sunset[i]], scalar.Sunset, 0);
+            }
+
+            if (testCase.Name == "polar")
+            {
+                Assert.All(actual.Transit, value => Assert.True(double.IsFinite(value)));
+                Assert.All(actual.Sunrise, value => Assert.True(double.IsNaN(value)));
+                Assert.All(actual.Sunset, value => Assert.True(double.IsNaN(value)));
+            }
+            if (testCase.Name == "previous_utc_day")
+                Assert.All(Enumerable.Range(0, dates.Length), i => Assert.True(actual.Sunrise[i] < dates[i]));
+            if (testCase.Name == "next_utc_day")
+                Assert.All(Enumerable.Range(0, dates.Length), i => Assert.True(actual.Sunset[i] >= dates[i] + 86400));
+            if (testCase.Name == "right_ascension_wrap")
+            {
+                var ra = Spa.SolarPositionSst(dates, deltaT).RightAscension;
+                Assert.Contains(Enumerable.Range(1, ra.Length - 1), i => Math.Abs(ra[i] - ra[i - 1]) > 300);
+            }
+        }
+    }
+
+    [Fact]
+    public void TransitSunriseSunsetMatchesPublishedPvlibTestValues()
+    {
+        var southern = Spa.TransitSunriseSunset(
+            [Unix("1996-07-05T00:00:00Z"), Unix("2004-12-04T00:00:00Z")], -35, 0, 64);
+        EventsClose([Unix("1996-07-05T07:08:15Z"), Unix("2004-12-04T04:38:57Z")], southern.Sunrise, 1.5);
+        EventsClose([Unix("1996-07-05T17:01:04Z"), Unix("2004-12-04T19:02:02Z")], southern.Sunset, 1.5);
+        var northern = Spa.TransitSunriseSunset([Unix("1994-01-02T00:00:00Z")], 35, 0, 64);
+        EventsClose([Unix("1994-01-02T07:08:12Z")], northern.Sunrise, 1.5);
+        EventsClose([Unix("1994-01-02T16:59:55Z")], northern.Sunset, 1.5);
+
+        double[] days = [Unix("2015-01-02T00:00:00Z"), Unix("2015-04-02T00:00:00Z"),
+                         Unix("2015-08-02T00:00:00Z"), Unix("2015-12-02T00:00:00Z")];
+        var golden = Spa.TransitSunriseSunset(days, 39, -105, 64);
+        EventsClose([Unix("2015-01-02T07:19:00-07:00"), Unix("2015-04-02T05:43:00-07:00"),
+                     Unix("2015-08-02T05:01:00-07:00"), Unix("2015-12-02T07:01:00-07:00")], golden.Sunrise, 150);
+        EventsClose([Unix("2015-01-02T16:49:00-07:00"), Unix("2015-04-02T18:24:00-07:00"),
+                     Unix("2015-08-02T19:10:00-07:00"), Unix("2015-12-02T16:38:00-07:00")], golden.Sunset, 150);
+        var beijing = Spa.TransitSunriseSunset(days, 39.917, 116.383, 64);
+        EventsClose([Unix("2015-01-02T07:36:00+08:00"), Unix("2015-04-02T05:58:00+08:00"),
+                     Unix("2015-08-02T05:13:00+08:00"), Unix("2015-12-02T07:17:00+08:00")], beijing.Sunrise, 150);
+        EventsClose([Unix("2015-01-02T17:00:00+08:00"), Unix("2015-04-02T18:39:00+08:00"),
+                     Unix("2015-08-02T19:28:00+08:00"), Unix("2015-12-02T16:50:00+08:00")], beijing.Sunset, 150);
+    }
+
+    [Fact]
+    public void EarthsunDistanceMatchesPvlibAndPublishedNrelValue()
+    {
+        var fixture = FixtureLoader.Load<JsonElement, JsonElement>("spa_transit_esd.json");
+        Assert.Equal("0.16.1", fixture.PvlibVersion);
+        var testCase = Assert.Single(fixture.Cases, c => c.Name == "mixed_dates");
+        var times = EventValues(testCase.Inputs.GetProperty("unixtime"));
+        var deltaT = EventValues(testCase.Inputs.GetProperty("deltaT"));
+        var actual = Spa.EarthsunDistance(times, deltaT);
+        FixtureAssert.AssertAllClose(EventValues(testCase.Expected.GetProperty("distance")), actual, rtol: 1e-7, atol: 0);
+        Assert.InRange(Math.Abs(actual[0] - 0.9965422974), 0, 1.5e-6);
+        for (var i = 0; i < times.Length; i++)
+            Assert.Equal(actual[i], Spa.EarthsunDistance([times[i]], deltaT[i])[0]);
+    }
+
+    [Fact]
+    public void TransitAndDistanceValidateInputsAndPreserveNaN()
+    {
+        Assert.Empty(Spa.TransitSunriseSunset([], 0, 0, Array.Empty<double>()).Transit);
+        Assert.Empty(Spa.TransitSunriseSunset([], 0, 0, 64).Sunrise);
+        Assert.Empty(Spa.EarthsunDistance([], Array.Empty<double>()));
+        Assert.Throws<ArgumentNullException>(() => Spa.TransitSunriseSunset(null!, 0, 0, 64));
+        Assert.Throws<ArgumentNullException>(() => Spa.TransitSunriseSunset(null!, 0, 0, Array.Empty<double>()));
+        Assert.Throws<ArgumentNullException>(() => Spa.TransitSunriseSunset([], 0, 0, (double[])null!));
+        Assert.Throws<ArgumentException>(() => Spa.TransitSunriseSunset([0], 0, 0, Array.Empty<double>()));
+        Assert.Throws<ArgumentException>(() => Spa.TransitSunriseSunset([1], 0, 0, 64));
+        Assert.Throws<ArgumentException>(() => Spa.TransitSunriseSunset([double.NaN], 0, 0, 64));
+        Assert.Throws<ArgumentException>(() => Spa.TransitSunriseSunset([double.PositiveInfinity], 0, 0, 64));
+        Assert.Throws<ArgumentNullException>(() => Spa.EarthsunDistance(null!, 64));
+        Assert.Throws<ArgumentNullException>(() => Spa.EarthsunDistance(null!, Array.Empty<double>()));
+        Assert.Throws<ArgumentNullException>(() => Spa.EarthsunDistance([], (double[])null!));
+        Assert.Throws<ArgumentException>(() => Spa.EarthsunDistance([0], Array.Empty<double>()));
+        Assert.All(Spa.EarthsunDistance([double.NaN, 0], [64, double.NaN]), value => Assert.True(double.IsNaN(value)));
+        var nan = Spa.TransitSunriseSunset([0], 0, 0, double.NaN);
+        Assert.True(double.IsNaN(nan.Transit[0]));
+        Assert.True(double.IsNaN(nan.Sunrise[0]));
+        Assert.True(double.IsNaN(nan.Sunset[0]));
+        var nanLatitude = Spa.TransitSunriseSunset([0], double.NaN, 0, 64);
+        Assert.True(double.IsFinite(nanLatitude.Transit[0]));
+        Assert.True(double.IsNaN(nanLatitude.Sunrise[0]));
+        Assert.True(double.IsNaN(nanLatitude.Sunset[0]));
+    }
 }

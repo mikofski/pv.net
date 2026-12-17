@@ -613,6 +613,114 @@ namespace pv
         public static double[] SolarPositionEsd(double[] unixtime, double deltaT) =>
             SolarPositionEsd(unixtime, RepeatDeltaT(unixtime, deltaT));
 
+        /// <summary>Calculates transit, sunrise, and sunset using pvlib.spa.transit_sunrise_sunset.</summary>
+        /// <param name="dates">Midnight UTC Unix timestamps for the days of interest [seconds] (array of double)</param>
+        /// <param name="lat">Observer latitude [degrees] (double)</param>
+        /// <param name="lon">Observer longitude, positive east [degrees] (double)</param>
+        /// <param name="deltaT">Difference between terrestrial time and UT1 [seconds] (array of double)</param>
+        /// <returns>Transit, Sunrise, and Sunset as Unix timestamps; missing events are NaN [seconds] (named tuple of arrays of double)</returns>
+        /// <exception cref="ArgumentNullException">dates or deltaT is null.</exception>
+        /// <exception cref="ArgumentException">Arrays have different lengths or a date is not midnight UTC.</exception>
+        public static (double[] Transit, double[] Sunrise, double[] Sunset) TransitSunriseSunset(
+            double[] dates, double lat, double lon, double[] deltaT)
+        {
+            ValidateSolarPositionInputs(dates, deltaT);
+            foreach (var date in dates)
+            {
+                if (date % 86400 != 0)
+                    throw new ArgumentException("Input dates must be at 00:00 UTC.", nameof(dates));
+            }
+
+            var transit = new double[dates.Length];
+            var sunrise = new double[dates.Length];
+            var sunset = new double[dates.Length];
+            var latitude = lat * Math.PI / 180;
+            var sinLat = Math.Sin(latitude);
+            var cosLat = Math.Cos(latitude);
+            for (var i = 0; i < dates.Length; i++)
+            {
+                var day = Math.Floor(dates[i] / 86400) * 86400;
+                var tt = day - deltaT[i];
+                var ut = CalculateSolarPosition(day, 0, 0, 0, 0, 0, deltaT[i], 0);
+                var current = CalculateSolarPosition(tt, 0, 0, 0, 0, 0, deltaT[i], 0);
+                var previous = CalculateSolarPosition(tt - 86400, 0, 0, 0, 0, 0, deltaT[i], 0);
+                var next = CalculateSolarPosition(tt + 86400, 0, 0, 0, 0, 0, deltaT[i], 0);
+                var cosArg = (Math.Sin(-0.8333 * Math.PI / 180) -
+                    sinLat * Math.Sin(current.Declination * Math.PI / 180)) /
+                    (cosLat * Math.Cos(current.Declination * Math.PI / 180));
+                if (Math.Abs(cosArg) > 1) cosArg = double.NaN;
+                var h0 = Mod(Math.Acos(cosArg) * 180 / Math.PI, 180);
+                var m0 = Mod((current.RightAscension - lon - ut.SiderealTime) / 360, 1);
+                var rise = m0 - h0 / 360;
+                var set = m0 + h0 / 360;
+                var previousDay = rise < 0;
+                var nextDay = set >= 1;
+                rise = Mod(rise, 1);
+                set = Mod(set, 1);
+                var a = current.RightAscension - previous.RightAscension;
+                var b = next.RightAscension - current.RightAscension;
+                var ap = current.Declination - previous.Declination;
+                var bp = next.Declination - current.Declination;
+                if (Math.Abs(a) > 2) a = Mod(a, 1);
+                if (Math.Abs(b) > 2) b = Mod(b, 1);
+                if (Math.Abs(ap) > 2) ap = Mod(ap, 1);
+                if (Math.Abs(bp) > 2) bp = Mod(bp, 1);
+
+                double HourAngle(double m, out double declination)
+                {
+                    var n = m + deltaT[i] / 86400;
+                    var alpha = current.RightAscension + n * (a + b + (b - a) * n) / 2;
+                    declination = current.Declination + n * (ap + bp + (bp - ap) * n) / 2;
+                    var hp = Mod(ut.SiderealTime + 360.985647 * m + lon - alpha, 360);
+                    return hp >= 180 ? hp - 360 : hp;
+                }
+
+                double Event(double m)
+                {
+                    var hp = HourAngle(m, out var dec) * Math.PI / 180;
+                    var decRadians = dec * Math.PI / 180;
+                    var altitude = Math.Asin(sinLat * Math.Sin(decRadians) +
+                        cosLat * Math.Cos(decRadians) * Math.Cos(hp)) * 180 / Math.PI;
+                    return (m + (altitude + 0.8333) /
+                        (360 * Math.Cos(decRadians) * cosLat * Math.Sin(hp))) * 86400;
+                }
+
+                transit[i] = (m0 - HourAngle(m0, out _) / 360) * 86400 + day;
+                sunrise[i] = Event(rise) + day - (previousDay ? 86400 : 0);
+                sunset[i] = Event(set) + day + (nextDay ? 86400 : 0);
+            }
+            return (transit, sunrise, sunset);
+        }
+
+        /// <summary>Calculates transit, sunrise, and sunset using pvlib.spa.transit_sunrise_sunset with a shared delta-T.</summary>
+        /// <param name="dates">Midnight UTC Unix timestamps for the days of interest [seconds] (array of double)</param>
+        /// <param name="lat">Observer latitude [degrees] (double)</param>
+        /// <param name="lon">Observer longitude, positive east [degrees] (double)</param>
+        /// <param name="deltaT">Difference between terrestrial time and UT1 [seconds] (double)</param>
+        /// <returns>Transit, Sunrise, and Sunset as Unix timestamps; missing events are NaN [seconds] (named tuple of arrays of double)</returns>
+        /// <exception cref="ArgumentNullException">dates is null.</exception>
+        /// <exception cref="ArgumentException">A date is not midnight UTC.</exception>
+        public static (double[] Transit, double[] Sunrise, double[] Sunset) TransitSunriseSunset(
+            double[] dates, double lat, double lon, double deltaT) =>
+            TransitSunriseSunset(dates, lat, lon, RepeatDeltaT(dates, deltaT));
+
+        /// <summary>Calculates Earth-Sun distance using pvlib.spa.earthsun_distance.</summary>
+        /// <param name="unixtime">Unix timestamps [seconds] (array of double)</param>
+        /// <param name="deltaT">Difference between terrestrial time and UT1 [seconds] (array of double)</param>
+        /// <returns>Earth-Sun distance [AU] (array of double)</returns>
+        /// <exception cref="ArgumentNullException">unixtime or deltaT is null.</exception>
+        /// <exception cref="ArgumentException">unixtime and deltaT have different lengths.</exception>
+        public static double[] EarthsunDistance(double[] unixtime, double[] deltaT) =>
+            SolarPositionEsd(unixtime, deltaT);
+
+        /// <summary>Calculates Earth-Sun distance using pvlib.spa.earthsun_distance with a shared delta-T.</summary>
+        /// <param name="unixtime">Unix timestamps [seconds] (array of double)</param>
+        /// <param name="deltaT">Difference between terrestrial time and UT1 [seconds] (double)</param>
+        /// <returns>Earth-Sun distance [AU] (array of double)</returns>
+        /// <exception cref="ArgumentNullException">unixtime is null.</exception>
+        public static double[] EarthsunDistance(double[] unixtime, double deltaT) =>
+            SolarPositionEsd(unixtime, deltaT);
+
         /// <summary>Returns an array containing delta-T for every timestamp.</summary>
         /// <param name="unixtime">Seconds since 1970-01-01T00:00:00Z [seconds] (array of double)</param>
         /// <param name="deltaT">Difference between terrestrial time and UT1 [seconds] (double)</param>
