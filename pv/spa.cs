@@ -682,7 +682,7 @@ namespace pv
                     var altitude = Math.Asin(sinLat * Math.Sin(decRadians) +
                         cosLat * Math.Cos(decRadians) * Math.Cos(hp)) * 180 / Math.PI;
                     return (m + (altitude + 0.8333) /
-                        (360 * Math.Cos(decRadians) * cosLat * Math.Sin(hp))) * 86400;
+                        (360 * Math.Cos(decRadians)) * cosLat * Math.Sin(hp)) * 86400;
                 }
 
                 transit[i] = (m0 - HourAngle(m0, out _) / 360) * 86400 + day;
