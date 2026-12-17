@@ -36,13 +36,8 @@ is either in the backlog in section 7 or explicitly out of scope in section 2.
 - [x] `equation_of_time_pvcdrom` → `SolarPosition.EquationOfTimePvCdrom`
 - [x] `declination_spencer71` → `SolarPosition.DeclinationSpencer71`
 - [x] `declination_cooper69` → `SolarPosition.DeclinationCooper69`
-<<<<<<< HEAD
-- [ ] `solar_azimuth_analytical` → backlog **F1** (#6)
-- [x] `solar_zenith_analytical` → `SolarPosition.SolarZenithAnalytical`
-=======
 - [x] `solar_azimuth_analytical` → `SolarPosition.SolarAzimuthAnalytical`
-- [x] `solar_zenith_analytical` → `SolarPosition.SolarZenith`
->>>>>>> origin/master
+- [x] `solar_zenith_analytical` → `SolarPosition.SolarZenithAnalytical`
 - [x] `hour_angle` → `SolarPosition.HourAngle`
 - [x] `sun_rise_set_transit_geometric` → `SolarPosition.SunRiseSetTransitGeometric`
 
